@@ -7,8 +7,8 @@ export function registerRefineIpc(): void {
 
   ipcMain.handle(
     'refine:apply',
-    (_e, bookId: string, categories: RefineCategory[]): Promise<RefineResult> =>
-      refineBook(bookId, categories)
+    (_e, bookId: string, categories: RefineCategory[], exact: string[] = []): Promise<RefineResult> =>
+      refineBook(bookId, categories, exact)
   )
 
   ipcMain.handle('refine:revert', (_e, bookId: string): Promise<boolean> => revertRefine(bookId))

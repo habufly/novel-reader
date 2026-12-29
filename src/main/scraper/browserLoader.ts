@@ -2,7 +2,7 @@ import { BrowserWindow, session } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { SiteProfile } from 'novel-scraper-core'
 
-interface Context { profile: SiteProfile; signal?: AbortSignal; kind: 'catalog' | 'chapter' }
+interface Context { profile: SiteProfile; signal?: AbortSignal; kind: 'catalog' | 'chapter'; onStatus?: (status: number) => void }
 
 /** A normal isolated browser session. Verification is performed by the user. */
 export class BrowserPageLoader {
@@ -16,7 +16,7 @@ export class BrowserPageLoader {
     this.window = undefined
   }
 
-  async load(url: string, { profile, signal, kind }: Context): Promise<string> {
+  async load(url: string, { profile, signal, kind, onStatus }: Context): Promise<string> {
     if (this.active) throw new Error('網站瀏覽器正在載入另一個頁面')
     const allowed = (target: string): boolean => {
       try {
@@ -59,10 +59,25 @@ export class BrowserPageLoader {
         if (!win.isDestroyed()) { wc.stop(); win.hide() }
       }
       let navigationError: Error | undefined
+      let httpRateLimited = false
+      let lastHttpStatus: number | undefined
+      const onNavigate = (_event: Electron.Event, target: string, status: number): void => {
+        if (!allowed(target) || status < 100) return
+        lastHttpStatus = status
+        onStatus?.(status)
+        if (status === 429) httpRateLimited = true
+      }
+      const stopForRateLimit = (reason: string): never => {
+        cancelNavigation()
+        throw Object.assign(new Error(`網站暫時限制請求（${reason}），下載已停止並保留進度。請等網站解除限制後再續傳。`), {
+          code: reason === 'Cloudflare 1015' ? 'CF_1015' : 'HTTP_429'
+        })
+      }
       let closed = false
       const onClosed = (): void => { closed = true }
       win.on('closed', onClosed)
       wc.on('page-title-updated', keepTitle)
+      wc.on('did-navigate', onNavigate)
       signal?.addEventListener('abort', cancelNavigation, { once: true })
       try {
         win.setTitle(`網站驗證與下載 — ${url}`)
@@ -80,14 +95,19 @@ export class BrowserPageLoader {
           // DOM readiness is separate from text-length validation. A fully loaded
           // short announcement must not be mistaken for a verification page.
           const ready = document.readyState !== 'loading' && !!title?.textContent?.trim() && ${isCatalog ? 'bodies.length > 0' : "bodies.length === 1 && !!body?.textContent?.trim()"};
-          return { ready, href: location.href, title: document.title, html: ready ? document.documentElement.outerHTML : '' };
+          const headings = Array.from(document.querySelectorAll('h1, h2, .cf-error-code'));
+          const error1015 = !ready && headings.some(el => /^(?:Error )?1015$/i.test(el.textContent.trim()))
+            && (document.body?.textContent || '').toLowerCase().includes('you are being rate limited');
+          return { ready, error1015, href: location.href, title: document.title, html: ready ? document.documentElement.outerHTML : '' };
         })()`
         const started = Date.now()
         while (Date.now() - started < (this.options.timeoutMs ?? 180000)) {
           signal?.throwIfAborted()
           if (closed || win.isDestroyed()) throw new Error('網站視窗已關閉，下載已停止；可重新試抓或續傳')
-          let state: { ready: boolean; href: string; title: string; html: string } | undefined
+          let state: { ready: boolean; error1015: boolean; href: string; title: string; html: string } | undefined
           try { state = await wc.executeJavaScript(inspect) } catch { /* Navigation can replace the execution context. */ }
+          if (state?.error1015 && allowed(state.href)) stopForRateLimit('Cloudflare 1015')
+          if (httpRateLimited) stopForRateLimit('HTTP 429')
           if (state?.ready && allowed(state.href) && new URL(state.href).pathname.replace(/\/$/, '') === new URL(url).pathname.replace(/\/$/, '')) {
             signal?.throwIfAborted()
             win.hide()
@@ -99,11 +119,14 @@ export class BrowserPageLoader {
           }
           await delay(500, undefined, { signal })
         }
-        throw new Error('網站尚未提供可讀取的目錄或正文。請在網站視窗完成驗證後重新試抓；未擷取任何驗證頁作為正文。')
+        throw Object.assign(new Error('網站尚未提供可讀取的目錄或正文。請在網站視窗完成驗證後重新試抓；未擷取任何驗證頁作為正文。'), {
+          code: lastHttpStatus && lastHttpStatus >= 400 ? `HTTP_${lastHttpStatus}` : 'PAGE_TIMEOUT'
+        })
       } finally {
         signal?.removeEventListener('abort', cancelNavigation)
         if (!win.isDestroyed()) {
           wc.removeListener('page-title-updated', keepTitle)
+          wc.removeListener('did-navigate', onNavigate)
         }
         win.removeListener('closed', onClosed)
       }

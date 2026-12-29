@@ -27,9 +27,13 @@ import type {
  */
 const api = {
   scraper: {
+    limitedSites: (): Promise<string[]> => ipcRenderer.invoke('scraper:limitedSites'),
+    resetTrigger: (id: string): Promise<void> => ipcRenderer.invoke('scraper:resetTrigger', id),
     profiles: (): Promise<SiteProfile[]> => ipcRenderer.invoke('scraper:profiles'),
     saveProfile: (profile: SiteProfile): Promise<SiteProfile> => ipcRenderer.invoke('scraper:saveProfile', profile),
     jobs: (): Promise<CrawlStatus[]> => ipcRenderer.invoke('scraper:jobs'),
+    exportPartial: (id: string): Promise<number> => ipcRenderer.invoke('scraper:exportPartial', id),
+    openLog: (id: string): Promise<void> => ipcRenderer.invoke('scraper:openLog', id),
     preview: (options: CrawlOptions): Promise<CrawlPreview> => ipcRenderer.invoke('scraper:preview', options),
     start: (options: CrawlOptions): Promise<void> => ipcRenderer.invoke('scraper:start', options),
     pause: (): Promise<void> => ipcRenderer.invoke('scraper:pause'),
@@ -140,8 +144,8 @@ const api = {
 
   refine: {
     scan: (bookId: string): Promise<RefineScan> => ipcRenderer.invoke('refine:scan', bookId),
-    apply: (bookId: string, categories: RefineCategory[]): Promise<RefineResult> =>
-      ipcRenderer.invoke('refine:apply', bookId, categories),
+    apply: (bookId: string, categories: RefineCategory[], exact: string[] = []): Promise<RefineResult> =>
+      ipcRenderer.invoke('refine:apply', bookId, categories, exact),
     revert: (bookId: string): Promise<boolean> => ipcRenderer.invoke('refine:revert', bookId)
   },
 

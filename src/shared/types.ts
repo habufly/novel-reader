@@ -174,6 +174,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
 // ---------------------------------------------------------------- 精校
 
 export type RefineCategory =
+  | 'nextHeading' | 'number' | 'heading' | 'name' | 'furniture' | 'ending'
   | 'authorNote'
   | 'voteBeg'
   | 'titleNote'
@@ -194,6 +195,7 @@ export interface RefineCategoryReport {
 }
 
 export interface RefineScan {
+  repeated: {text: string; count: number; chapters: number; edges: number}[]
   bookId: string
   categories: RefineCategoryReport[]
   /** 已經精校過（存在原始備份） */

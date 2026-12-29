@@ -100,7 +100,7 @@ function createWindow(): BrowserWindow {
   if (state.maximized) win.maximize()
   trackWindowState(win)
 
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show() })
 
   // 站外連結交給系統瀏覽器，不在 app 內開新視窗
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -141,13 +141,43 @@ void app.whenReady().then(async () => {
   registerTtsIpc()
   registerRefineIpc()
   registerExportIpc()
-  registerScraperIpc()
+  const stopDownloads = registerScraperIpc()
   registerUpdateIpc()
 
-  const win = createWindow()
-  setupTray(win)
-  registerMediaKeys(win)
-  bindUpdaterWindow(win)
+  let win: BrowserWindow | undefined
+  let closing = false
+  const openReader = (): void => {
+    if (closing) return
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      return
+    }
+    const reader = createWindow()
+    win = reader
+    setupTray(reader)
+    bindUpdaterWindow(reader)
+    reader.on('close', event => {
+      // Keep the main window alive until the checkpoint and lock cleanup finish.
+      const pending = stopDownloads()
+      if (!pending) return
+      event.preventDefault()
+      if (closing) return
+      closing = true
+      const done = (): void => {
+        closing = false
+        if (!reader.isDestroyed()) reader.close()
+      }
+      void pending.then(done, done)
+    })
+    reader.once('closed', () => {
+      win = undefined
+      if (process.platform !== 'darwin') closing = true
+    })
+  }
+  openReader()
+  registerMediaKeys(() => win)
 
   const prefs = effectivePreferences()
   syncLoginItem(prefs.launchAtLogin)
@@ -157,26 +187,25 @@ void app.whenReady().then(async () => {
   }
 
   // renderer 回報朗讀狀態，系統匣圖示只在聽書時出現
-  ipcMain.on('tts:speaking', (_e, value: boolean) => setSpeaking(win, value))
-
-  app.on('second-instance', () => {
-    if (win.isMinimized()) win.restore()
-    win.focus()
+  ipcMain.on('tts:speaking', (event, value: boolean) => {
+    if (win && !win.isDestroyed() && event.sender === win.webContents) setSpeaking(win, value)
   })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
+  app.on('second-instance', openReader)
+  app.on('activate', openReader)
 })
 
 /**
  * 媒體鍵。朗讀時常常是最小化在背景聽，鍵盤上的播放鍵要能直接控制。
  * 註冊失敗（被其他程式佔用）不影響其他功能，靜靜略過即可。
  */
-function registerMediaKeys(win: BrowserWindow): void {
+function registerMediaKeys(getWindow: () => BrowserWindow | undefined): void {
   const bind = (accelerator: string, command: string): void => {
     try {
-      globalShortcut.register(accelerator, () => win.webContents.send('tts:command', command))
+      globalShortcut.register(accelerator, () => {
+        const win = getWindow()
+        if (win && !win.isDestroyed()) win.webContents.send('tts:command', command)
+      })
     } catch {
       /* 熱鍵被佔用就算了 */
     }

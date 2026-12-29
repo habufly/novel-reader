@@ -13,6 +13,8 @@ import { readJson, writeJson } from '../storage/jsonStore'
 import { RULES, cleanTitle, decide } from './rules'
 import { detectWatermarks, stripWatermark } from './watermark'
 
+import { chapterMatches, chapterRules, repeatedLines } from './chapters'
+
 const SAMPLE_LIMIT = 5
 
 const originalContent = (id: string): string => `${bookDir(id)}/content.original.txt`
@@ -26,6 +28,7 @@ interface RefineLog {
   appliedAt: string
   categories: RefineCategory[]
   removals: Record<number, Removal[]>
+  previous?: Record<number, Removal[]>[]
 }
 
 async function readChapters(id: string, chapters: ChapterMeta[]): Promise<string[]> {
@@ -57,7 +60,15 @@ export async function scanBook(id: string): Promise<RefineScan> {
     }
   }
 
-  for (const body of bodies) {
+  for (const [chapterId, body] of bodies.entries()) {
+    const title = chapters[chapterId]!.title
+    const lines = body.split('\n')
+    for (const [i, category] of chapterMatches(title, lines, chapters[chapterId + 1]?.title)) {
+      counts.set(category, (counts.get(category) ?? 0) + 1)
+      const list = samples.get(category) ?? []
+      if (list.length < SAMPLE_LIMIT) list.push(title + ' ｜ ' + lines[i] + ' → 移除')
+      samples.set(category, list)
+    }
     for (const line of body.split('\n')) {
       if (!line) continue
       for (const rule of RULES) {
@@ -84,7 +95,8 @@ export async function scanBook(id: string): Promise<RefineScan> {
   return {
     bookId: id,
     refined: existsSync(originalContent(id)),
-    categories: RULES.map((r) => ({
+    repeated: repeatedLines(bodies),
+    categories: [...chapterRules.map(r => ({ ...r, mode: 'line' as const })), ...RULES].map((r) => ({
       id: r.id,
       label: r.label,
       hint: r.hint,
@@ -156,9 +168,11 @@ function remapProgress(
 
 // ---------------------------------------------------------------- 套用
 
-export async function refineBook(id: string, categories: RefineCategory[]): Promise<RefineResult> {
+export async function refineBook(id: string, categories: RefineCategory[], exact: string[] = []): Promise<RefineResult> {
   const enabled = new Set(categories)
-  if (enabled.size === 0) {
+  if (!Array.isArray(exact) || exact.some(text => typeof text !== 'string' || /[\n\r]/.test(text))) throw new Error('請逐行選取完整文字')
+  const selected = new Set(exact.map(s => s.trim()).filter(Boolean))
+  if (enabled.size === 0 && !selected.size) {
     return {
       removedLines: 0,
       strippedFragments: 0,
@@ -190,7 +204,9 @@ export async function refineBook(id: string, categories: RefineCategory[]): Prom
 
   bodies.forEach((body, chapterId) => {
     const lines = body.split('\n')
+    const matches = chapterMatches(index.chapters[chapterId]!.title, lines, index.chapters[chapterId + 1]?.title)
     const kept: string[] = []
+    let remaining = lines.filter(s => s.trim()).length
     const list: Removal[] = []
     let oldPos = 0
 
@@ -203,12 +219,16 @@ export async function refineBook(id: string, categories: RefineCategory[]): Prom
       // 分開統計：浮水印跟站點廣告都是行內改寫，混在一起報告會看不懂
       const hadMark = enabled.has('watermark') && marks.size > 0 && stripWatermark(line, marks) !== line
       if (hadMark) strippedWatermarks++
-      const d = decide(line, enabled, marks)
+      const match = matches.get(i)
+      const d = selected.has(line.trim()) || (match && enabled.has(match))
+        ? { drop: true, rewritten: undefined }
+        : decide(line, enabled, marks)
 
       if (d.drop) {
         // 整章都符合規則時至少留最後一行，不要產生空章
-        const lastStanding = kept.length === 0 && i === lines.length - 1
+        const lastStanding = !!line.trim() && remaining <= 1
         if (!lastStanding) {
+          if (line.trim()) remaining--
           list.push({ start, length: line.length + 1 })
           removedLines++
           removedChars += line.length
@@ -264,7 +284,9 @@ export async function refineBook(id: string, categories: RefineCategory[]): Prom
   const remappedBookmarks = remapProgress(id, removals, 'forward')
 
   // 精校記錄同時是還原時的換算依據
+  const prior = readJson<RefineLog | null>(logFile(id), null)
   writeJson(logFile(id), {
+    previous: prior ? [...(prior.previous ?? []), prior.removals] : [],
     appliedAt: new Date().toISOString(),
     categories,
     removals
@@ -289,10 +311,12 @@ export async function revertRefine(id: string): Promise<boolean> {
   if (!existsSync(originalContent(id))) return false
 
   const log = readJson<RefineLog | null>(logFile(id), null)
-  if (log) remapProgress(id, log.removals, 'backward')
-
   await copyFile(originalContent(id), contentFile(id))
   await copyFile(originalIndex(id), indexFile(id))
+  if (log) {
+    for (const step of [...(log.previous ?? []), log.removals].reverse()) remapProgress(id, step, 'backward')
+  }
+
   await rm(originalContent(id), { force: true })
   await rm(originalIndex(id), { force: true })
   await rm(logFile(id), { force: true })

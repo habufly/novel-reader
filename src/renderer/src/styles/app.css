@@ -1572,3 +1572,12 @@ body {
 .download__job { padding: 14px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .download__job p { margin: 6px 0; font-size: 13px; }
 .download__job progress { width: 100%; margin-bottom: 10px; accent-color: var(--accent); }
+
+.refine__panel { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.refine__panel summary { font-weight: 600; cursor: pointer; }
+.refine__panel input[type=search], .refine__panel textarea { width: 100%; box-sizing: border-box; padding: 8px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+.refine__scroll { max-height: 240px; overflow: auto; margin: 8px 0; }
+.refine__scroll label { display: flex; align-items: start; gap: 8px; padding: 7px 0; overflow-wrap: anywhere; cursor: pointer; }
+.refine__scroll small { display: block; opacity: .75; margin-top: 3px; }
+.refine__saved { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.refine__saved button { flex-shrink: 0; }
